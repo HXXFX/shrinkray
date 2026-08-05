@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Shrink Ray — 3D shrinkwrap in the browser</title>
+<meta name="description" content="Shrinkwrap a 3D model in your browser. Vacuum, Conform and Volumetric methods, HDRI lighting, material presets. Nothing is uploaded.">
+<meta name="color-scheme" content="dark">
+
+<link rel="stylesheet" href="./styles/tokens.css">
+<link rel="stylesheet" href="./styles/layout.css">
+<link rel="stylesheet" href="./styles/controls.css">
+
+<!-- The brand mark, retuned for 16px. NOT a copy of the header's version:
+     that one's outermost ring sits at 0.18 opacity, which stops resolving
+     entirely below about 20px, so pasting it here would ship a favicon quietly
+     missing its outer contour. Three contours, higher opacities, same
+     silhouette and same 9-degree lean.
+
+     Percent-encoded rather than raw: unescaped <, > and " inside an href are
+     tolerated by some browsers and rejected by others, and a rejected data URI
+     falls back to requesting /favicon.ico, which 404s. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='-12%20-12%2024%2024'%3E%3Cg%20transform='rotate(9)'%20fill='none'%20stroke='%23ff2d95'%3E%3Ccircle%20r='10.1'%20stroke-width='1.5'%20opacity='.45'/%3E%3Cellipse%20rx='6.6'%20ry='7.9'%20stroke-width='1.6'%20opacity='.85'/%3E%3Cellipse%20rx='4.2'%20ry='5.3'%20fill='%23ff2d95'%20stroke='none'/%3E%3C/g%3E%3C/svg%3E">
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
+</head>
+<body>
+
+<!--
+  Boot overlay lives in the markup, not in script, so it covers the very first
+  paint. It is also the only piece of UI that survives a module failing to load,
+  which is what lets the watchdog at the bottom of this file turn a permanent
+  silent hang into an actionable message.
+-->
+<div id="boot">
+	<div class="boot-name">shrink ray</div>
+	<p class="boot-status" id="boot-status">Starting…</p>
+</div>
+
+<div class="app">
+
+	<!-- ============================================================ top bar -->
+	<header class="topbar">
+		<!-- A real anchor, not a click handler: keeps keyboard focus, middle-click,
+		     open-in-new-tab and the status-bar destination, and it still works when
+		     a script has thrown — which is exactly when someone wants to start
+		     over. Unsaved work is lost; that is intentional and unguarded. -->
+		<a class="brand" href="./" title="Shrink Ray — start over (unsaved work is lost)">
+			<!-- Inline SVG rather than CSS shapes: a clip-path plus a border-radius
+			     ring stops being a true circle once it has to scale, and the parts
+			     drift. currentColor on every part means the whole mark inherits the
+			     brand colour and fades as one piece on hover.
+
+			     FOUR CONTOURS DIMMING OUTWARD: a cage receding while the object it
+			     is collapsing onto stays the one solid thing. The rings run circle
+			     -> ellipse -> ellipse -> filled ellipse, so the shape conforms as
+			     it tightens, which is the operation rather than a decoration.
+
+			     ROTATED, NOT SKEWED, and the two are not interchangeable here. The
+			     wordmark leans by skewX(-9deg), which is right for type; applying a
+			     skew to this would squash the outer circle into an ellipse and the
+			     mark would read as a mistake. rotate(9) tips the ellipses' major
+			     axis to the same visual angle while every circle stays a true
+			     circle. Positive is clockwise in SVG because y runs downward — the
+			     sign is the opposite of what it looks like.
+
+			     The origin is the CENTRE (viewBox -12 -12 24 24) so the rotation
+			     needs no transform-origin and every radius reads as a distance from
+			     the middle. Do not renumber it to 0 0 24 24 for tidiness. -->
+			<svg class="brand-mark" viewBox="-12 -12 24 24" aria-hidden="true" focusable="false">
+				<g transform="rotate(9)">
+					<circle r="10.1" fill="none" stroke="currentColor" stroke-width="1" opacity="0.18"/>
+					<ellipse rx="8.2" ry="9.4" fill="none" stroke="currentColor" stroke-width="1.15" opacity="0.38"/>
+					<ellipse rx="6.2" ry="7.4" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.68"/>
+					<ellipse rx="4" ry="5" fill="currentColor"/>
+				</g>
+			</svg>
+			<span class="brand-name">shrink ray</span>
+		</a>
+
+		<!-- One badge, one subject: where your file goes. Nothing else lives in
+		     here — shortcuts and format lists were removed because they have
+		     nothing to do with running locally. -->
+		<div class="reference badge-wrap">
+			<button class="badge" type="button" aria-expanded="false">
+				<span class="badge-dot" aria-hidden="true"></span>
+				Runs locally
+			</button>
+			<div class="reference-panel badge-panel" role="note">
+				<p class="badge-claim">Nothing here touches the internet. Your model is read,
+				wrapped and saved entirely inside this tab — there is no server to send it
+				to — and nothing is kept once you close the page.</p>
+				<!-- One grey for the whole plate: no underline, no brighter link
+				     colour, no weight change. Hover and focus reveal the link.
+				     Only the imprint's NAME is the link — "A … SOLUTION" is the
+				     sentence around it, not part of the destination. -->
+				<p class="plate">
+					<span id="plate-name">SHRINK RAY</span><span aria-hidden="true"> · </span>A
+					<a href="https://windnoise.org" rel="noopener">WINDNOISE</a>
+					SOLUTION<span aria-hidden="true"> · </span><span id="plate-author">HXXFX</span>
+				</p>
+			</div>
+		</div>
+	</header>
+
+	<!-- ======================================================== left panel -->
+	<!--
+		The shrink, and nothing else. The four steps ARE the workflow, and each
+		one names what it acts on: load THE MODEL, prepare THE WRAP, process,
+		download. Anything about the scene is in the right panel or the viewport.
+	-->
+	<aside class="panel" aria-label="Shrink">
+
+		<section class="section">
+			<h2 class="section-title"><span class="section-step">1</span> Load model</h2>
+			<!-- The loaded file's name lives in Imported model on the right, with
+			     the rest of the facts about it, rather than being repeated here. -->
+			<div class="button-row">
+				<button class="button" id="open-file" type="button">Import</button>
+				<button class="button" id="load-sample" type="button">Sample</button>
+			</div>
+			<!-- accept is filled in from the loader table at boot, so the picker
+			     and the app can never disagree about what is supported. -->
+			<input class="visually-hidden" id="file-input" type="file">
+		</section>
+
+		<section class="section">
+			<h2 class="section-title"><span class="section-step">2</span> Prepare wrap</h2>
+			<!-- Built from src/config/settings.js. Do not hand-write a control here.
+			     Method sits above the groups because it decides what every group
+			     below it contains. -->
+			<div id="lead-controls"></div>
+			<!--
+				Volumetric hides the Wrap cage group, because it builds from a grid
+				and has no cage. Hiding it silently reads as the options having gone
+				missing — especially after switching models, when you are looking for
+				them. One line saying where they went costs nothing.
+			-->
+			<p class="note" id="no-cage-note" hidden>Volumetric builds the wrap from a
+			grid, so there is no cage to choose. Switch to Vacuum or Conform to pick one.</p>
+			<div id="shrink-groups"></div>
+		</section>
+
+		<section class="section">
+			<h2 class="section-title"><span class="section-step">3</span> Process</h2>
+			<button class="button button-primary" id="run" type="button" disabled>shrink</button>
+			<div id="process-options" style="margin-top:9px"></div>
+			<div class="button-row" style="margin-top:7px">
+				<button class="button" id="cancel" type="button" hidden>Cancel</button>
+				<button class="button" id="reset" type="button" title="Put every Prepare setting back to its default">Reset settings</button>
+			</div>
+		</section>
+
+		<!-- Hidden until a wrap exists: chrome that describes content must not
+		     exist before the content does. -->
+		<section class="section" id="group-download" hidden>
+			<h2 class="section-title"><span class="section-step">4</span> Download</h2>
+			<div id="download-format"></div>
+			<button class="button button-primary" id="download" type="button" style="margin-top:9px">download</button>
+		</section>
+
+	</aside>
+
+	<!-- =========================================================== viewport -->
+	<main class="viewport" id="viewport">
+		<div class="viewport-canvas" id="canvas-host"></div>
+
+		<div class="viewport-chrome" id="chrome" hidden>
+			<!-- Scene controls sit over the scene, because that is what you are
+			     looking at while you change them. -->
+			<div class="popover-wrap">
+				<button class="glass chip-button" id="render-toggle" type="button"
+				        aria-expanded="false" aria-controls="render-popover">Render</button>
+				<div class="popover" id="render-popover" hidden>
+					<div id="render-groups"></div>
+				</div>
+			</div>
+
+			<div class="toolbar-spacer"></div>
+
+			<div class="glass toolbar-group" role="group" aria-label="What is shown">
+				<button class="segment" type="button" data-show="model" aria-pressed="false">Model</button>
+				<button class="segment" type="button" data-show="wrap" aria-pressed="false">Wrap</button>
+				<button class="segment" type="button" data-show="both" aria-pressed="true">Both</button>
+			</div>
+			<div class="glass toolbar-group" role="group" aria-label="Draw as">
+				<button class="segment" type="button" data-display="shaded" aria-pressed="true">Shaded</button>
+				<button class="segment" type="button" data-display="both" aria-pressed="false">Both</button>
+				<button class="segment" type="button" data-display="wireframe" aria-pressed="false">Wire</button>
+			</div>
+		</div>
+
+		<!--
+			Retires itself the moment you move the camera — by then you have
+			plainly worked out how to move the camera — and comes back whenever the
+			pointer nears the bottom edge. No close button: it already leaves on
+			its own the instant you stop asking for it, and a dismiss control for
+			something that dismisses itself is one more thing to notice and decide
+			about for no gain.
+		-->
+		<p class="glass viewport-hint" id="viewport-hint" hidden>
+			Drop a model here · drag to rotate · wheel to zoom · right-drag to pan
+		</p>
+
+		<div class="dropzone" id="dropzone">
+			<strong>Drop a model here</strong>
+			<small id="dropzone-formats"></small>
+		</div>
+
+		<div class="glass progress" id="progress" hidden>
+			<div class="progress-label">
+				<span id="progress-text">Working…</span>
+				<span class="progress-percent" id="progress-percent">0%</span>
+			</div>
+			<div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+		</div>
+	</main>
+
+	<!-- ======================================================= right panel -->
+	<!--
+		Two tabs, not one stack. Look comes first and is the default: it is what
+		you reach for after every run, where Info is consulted once when a model
+		lands and once when a result appears.
+	-->
+	<aside class="scene" id="scene-panel" aria-label="Wrap appearance and model information">
+		<div class="scene-body">
+			<!-- One column, no tabs. Look held a single group, so half the panel
+			     was an empty tab and the other half a click away. Appearance sits
+			     at the top because it is reached for after every run; the readings
+			     follow in the order they become relevant. -->
+			<div id="look-groups"></div>
+
+			<!-- Result before Model, so after a run the thing you want needs no
+			     scrolling. Hidden until there is one. -->
+			<details class="group" id="section-result" open hidden>
+				<summary class="group-summary">
+					<span class="group-name">Wrap result</span><span class="group-count"></span>
+				</summary>
+				<div class="group-body" data-results-body></div>
+			</details>
+
+			<details class="group" open>
+				<summary class="group-summary">
+					<span class="group-name">Imported model</span><span class="group-count"></span>
+				</summary>
+				<div class="group-body" id="model-info"></div>
+			</details>
+
+			<details class="group">
+				<summary class="group-summary">
+					<span class="group-name">Imported textures</span>
+					<span class="group-count" id="texture-count">0</span>
+				</summary>
+				<div class="group-body" id="texture-info"></div>
+			</details>
+		</div>
+	</aside>
+
+	<!-- ========================================================= status bar -->
+	<!--
+		The two buttons are INDEPENDENT TOGGLES, not tabs, and they are in the
+		same left-to-right order as the panels they open. Turning both on splits
+		the drawer rather than making you choose. The previous version had the
+		buttons in one order and tabs inside in the opposite order, which is the
+		kind of thing that only ever confuses.
+	-->
+	<div class="statusbar">
+		<span class="status-dot" id="status-dot" data-state="idle" aria-hidden="true"></span>
+		<span class="status-text" id="status-text">Ready</span>
+		<span class="toolbar-spacer"></span>
+		<button class="button button-small" id="log-toggle" type="button"
+		        aria-pressed="false" aria-controls="panel-log">Log</button>
+		<button class="button button-small" id="findings-toggle" type="button"
+		        aria-pressed="false" aria-controls="panel-findings" data-alert="false" hidden>
+			Findings <span class="pill-count" id="findings-count">0</span>
+		</button>
+	</div>
+
+	<!-- Full width across the foot of the window, collapsed by default. -->
+	<div class="drawer" id="drawer" hidden>
+		<section class="drawer-panel" id="panel-log" hidden aria-label="Log">
+			<h2 class="drawer-heading">Log</h2>
+			<div class="log" id="log" role="log" aria-live="polite"></div>
+		</section>
+		<section class="drawer-panel" id="panel-findings" hidden aria-label="Findings">
+			<h2 class="drawer-heading">Findings</h2>
+			<div class="drawer-scroll" id="findings-body"></div>
+		</section>
+	</div>
+
+</div>
+
+<script type="module" src="./src/main.js"></script>
+
+<!--
+  Watchdog. Plain inline script, deliberately outside the module graph: if
+  main.js fails to parse, fails to import, or throws before it can hide the boot
+  overlay, nothing inside that graph will ever run to report it. This will.
+  Without it, a single syntax error is indistinguishable from a slow load.
+-->
+<script>
+(function () {
+	var boot = document.getElementById('boot');
+	var status = document.getElementById('boot-status');
+	var settled = false;
+
+	window.addEventListener('shrinkray:ready', function () { settled = true; });
+
+	function fail(message) {
+		if (settled) return;
+		settled = true;
+		if (!boot || boot.hidden) return;
+		status.innerHTML = message;
+	}
+
+	window.addEventListener('error', function (event) {
+		fail('<strong>Shrink Ray could not start.</strong><br>' +
+			String(event.message || 'Script error') +
+			'<br><br>Open the browser console for the full error. If you opened ' +
+			'index.html directly from disk, that is the cause — ES modules will not ' +
+			'load over file://. Serve the folder over HTTP instead.');
+	});
+
+	setTimeout(function () {
+		fail('<strong>Shrink Ray is taking longer than expected.</strong><br>' +
+			'It may still be loading. If this message stays, check the browser ' +
+			'console, and confirm the page is being served over HTTP rather than ' +
+			'opened from disk.');
+	}, 12000);
+})();
+</script>
+
+</body>
+</html>

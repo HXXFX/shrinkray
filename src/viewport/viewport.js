@@ -1,0 +1,390 @@
+/**
+ * The 3D viewport: renderer, camera, and the three objects that can be in the
+ * scene (the model, the wrap sheet before shrinking, the finished wrap).
+ *
+ * Renders on demand rather than in a continuous loop. A shrinkwrap tool spends
+ * most of its life sitting still while someone reads a slider label, and a
+ * permanent requestAnimationFrame loop would keep a discrete GPU spun up the
+ * whole time for no visible benefit. Anything that changes what is on screen
+ * calls invalidate().
+ *
+ * Entry points:
+ *   what is in the scene   -> setModel / setCage / setWrap
+ *   how it is drawn        -> applyDisplay
+ *   lighting and backdrop  -> applyEnvironment / applyBackground
+ */
+
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EnvironmentLibrary } from './environment.js';
+import {
+	buildWrapMaterial,
+	buildCagePreviewMaterial,
+	buildModelMaterial,
+	buildWireframeMaterial,
+} from './materials.js';
+import { findEnvironment, findBackground, CUSTOM_ENVIRONMENT_ID } from '../config/environments.js';
+
+export class Viewport {
+	/** @param {HTMLElement} container */
+	constructor(container, { accentColor = '#ff2d95' } = {}) {
+		this.container = container;
+		this.accentColor = accentColor;
+		this.needsRender = true;
+
+		this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+		// Capped at 2: beyond that the transmission pass, which re-renders the
+		// scene into an offscreen target, costs more than the extra sharpness is
+		// worth on a 4K display.
+		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+		this.renderer.toneMapping = THREE.NeutralToneMapping;
+		this.renderer.toneMappingExposure = 1;
+		container.appendChild(this.renderer.domElement);
+
+		this.scene = new THREE.Scene();
+		this.camera = new THREE.PerspectiveCamera(38, 1, 0.01, 1000);
+		this.camera.position.set(2.6, 1.8, 3.2);
+
+		this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+		this.controls.enableDamping = true;
+		this.controls.dampingFactor = 0.08;
+		this.controls.addEventListener('change', () => this.invalidate());
+
+		this.environments = new EnvironmentLibrary(this.renderer);
+
+		this.modelMaterial = buildModelMaterial();
+		this.cageMaterial = buildCagePreviewMaterial(accentColor);
+		// Seeded so the first setModel can rebuild it at the real model scale,
+		// whichever order the app happens to call setModel and applyWrapMaterial
+		// in. modelDiameter is still 1 here — that is the whole problem this
+		// pairing exists to fix, so the two must be written together.
+		this._wrapSpec = { presetId: 'plastic', overrides: {} };
+		this.wrapMaterial = buildWrapMaterial(this._wrapSpec.presetId);
+		this.wireMaterial = buildWireframeMaterial(accentColor);
+		// Lighter wire over the model so the wrap's own wireframe stays the one
+		// being read when both are on screen.
+		this.modelWireMaterial = buildWireframeMaterial('#e6e6ea', 0.28);
+
+		this.model = null;                  // the imported Object3D, materials intact
+		this.modelWire = null;              // Group of overlay meshes sharing its geometry
+		this.modelOriginalMaterials = null; // so clay mode is reversible
+		this.modelMaterialMode = 'original';
+		this.cage = null;
+		this.wrap = null;
+		this.wrapWire = null;
+		this.modelDiameter = 1;
+
+		this._observeResize();
+		this._loop();
+	}
+
+	invalidate() { this.needsRender = true; }
+
+	_observeResize() {
+		const resize = () => {
+			const { clientWidth: w, clientHeight: h } = this.container;
+			if (w === 0 || h === 0) return;
+			this.renderer.setSize(w, h, false);
+			this.camera.aspect = w / h;
+			this.camera.updateProjectionMatrix();
+			this.invalidate();
+		};
+		new ResizeObserver(resize).observe(this.container);
+		resize();
+	}
+
+	_loop() {
+		requestAnimationFrame(() => this._loop());
+		// Damping keeps moving the camera for a few frames after the pointer
+		// stops, so update() has to run every frame; it returns true while it is
+		// still settling, which is exactly when another render is needed.
+		if (this.controls.update()) this.needsRender = true;
+		if (!this.needsRender) return;
+		this.needsRender = false;
+		this.renderer.render(this.scene, this.camera);
+	}
+
+	/* --- scene contents ------------------------------------------------ */
+
+	_replace(current, geometry, material) {
+		if (current) {
+			this.scene.remove(current);
+			current.geometry.dispose();
+		}
+		if (!geometry) return null;
+		const mesh = new THREE.Mesh(geometry, material);
+		this.scene.add(mesh);
+		return mesh;
+	}
+
+	/**
+	 * Show the imported model.
+	 *
+	 * Takes the loader's own Object3D — the hierarchy with its materials and
+	 * textures intact — NOT the flattened surface handed to the solvers. Those
+	 * are two different things on purpose; see the note at the end of
+	 * io/load.js. Passing the solver's copy here is what made every imported
+	 * model render as featureless grey.
+	 */
+	setModel(object) {
+		this._disposeModel();
+		if (!object) { this.invalidate(); return; }
+
+		this.model = object;
+		this.scene.add(object);
+
+		// Remember each mesh's own material so the clay view can be switched on
+		// and off without reloading the file.
+		this.modelOriginalMaterials = new Map();
+		this.modelWire = new THREE.Group();
+		object.traverse((child) => {
+			if (!child.isMesh) return;
+			this.modelOriginalMaterials.set(child, child.material);
+			// The wireframe overlay shares the shaded mesh's geometry rather than
+			// building a WireframeGeometry of its own; on a dense model that is
+			// the difference between a few megabytes and a few hundred.
+			const wire = new THREE.Mesh(child.geometry, this.modelWireMaterial);
+			// Copied rather than parented, so toggling the shaded model's
+			// visibility cannot take the wireframe with it.
+			child.updateWorldMatrix(true, false);
+			wire.matrix.copy(child.matrixWorld);
+			wire.matrixAutoUpdate = false;
+			this.modelWire.add(wire);
+		});
+		this.scene.add(this.modelWire);
+
+		const box = new THREE.Box3().setFromObject(object);
+		this.modelDiameter = box.isEmpty() ? 1 : box.getSize(new THREE.Vector3()).length();
+
+		/*
+		 * THE WRAP MATERIAL HAS TO BE REBUILT HERE, because `thickness` and
+		 * `attenuationDistance` are fractions of model size baked into the
+		 * material at construction — they cannot follow modelDiameter on their
+		 * own. Without this the wrap keeps whatever scale it was built at, which
+		 * for the material made in the constructor is a modelDiameter of 1.
+		 *
+		 * That was wrong for every model, and invisible for years of them,
+		 * because it failed in the safe direction: the old bundled sample was
+		 * 11.9 across, so a film asked for 1.5% thickness got 0.015 world units
+		 * — a twelfth of the intent — and a too-thin film still looks like a
+		 * film. Swapping in a 0.094-wide sample flipped the sign of the error:
+		 * the same 0.015 became 16% of the model's size, ten times the intent,
+		 * and Transparent plastic started rendering as a slab of glass with
+		 * refraction and absorption to match.
+		 *
+		 * The lesson worth keeping: a relative quantity resolved ONCE, at a
+		 * moment when the thing it is relative to is not yet known, is a bug
+		 * waiting for someone to change the scale.
+		 */
+		if (this._wrapSpec) {
+			this.applyWrapMaterial(this._wrapSpec.presetId, this._wrapSpec.overrides);
+		}
+
+		this.applyModelMaterial(this.modelMaterialMode);
+		this.invalidate();
+	}
+
+	_disposeModel() {
+		if (this.modelWire) {
+			this.scene.remove(this.modelWire);
+			this.modelWire = null;
+		}
+		if (!this.model) return;
+		this.scene.remove(this.model);
+		// Only geometries and materials that came with the file. The shared clay
+		// and wireframe materials are owned by this class and must survive.
+		this.model.traverse((child) => {
+			if (!child.isMesh) return;
+			child.geometry.dispose();
+			const original = this.modelOriginalMaterials?.get(child);
+			for (const material of [original].flat()) {
+				if (!material) continue;
+				for (const key of Object.keys(material)) {
+					const value = material[key];
+					if (value?.isTexture) value.dispose();
+				}
+				material.dispose();
+			}
+		});
+		this.model = null;
+		this.modelOriginalMaterials = null;
+	}
+
+	/**
+	 * 'original' shows the file's own materials; 'clay' replaces them with a
+	 * neutral one so the geometry can be judged without texture detail getting
+	 * in the way.
+	 */
+	applyModelMaterial(mode) {
+		this.modelMaterialMode = mode;
+		if (!this.model || !this.modelOriginalMaterials) return;
+		for (const [mesh, original] of this.modelOriginalMaterials) {
+			mesh.material = mode === 'clay' ? this.modelMaterial : original;
+		}
+		this.invalidate();
+	}
+
+	setCage(geometry) {
+		this.cage = this._replace(this.cage, geometry, this.cageMaterial);
+		this.invalidate();
+	}
+
+	setWrap(geometry) {
+		if (this.wrapWire) { this.scene.remove(this.wrapWire); this.wrapWire = null; }
+		this.wrap = this._replace(this.wrap, geometry, this.wrapMaterial);
+		if (this.wrap) {
+			this.wrapWire = new THREE.Mesh(geometry, this.wireMaterial);
+			this.scene.add(this.wrapWire);
+		}
+		this.invalidate();
+	}
+
+	/* --- appearance ----------------------------------------------------- */
+
+	/**
+	 * @param {object} view current values of the `scope: 'view'` parameters
+	 */
+	applyDisplay(view) {
+		const shaded = view.display === 'shaded' || view.display === 'both';
+		const wire = view.display === 'wireframe' || view.display === 'both';
+		const showModel = view.show === 'model' || view.show === 'both';
+		// "Wrap" means the finished wrap once there is one, and the un-shrunk
+		// sheet before that — they occupy the same slot in the workflow, and
+		// showing both at once means looking at the before and after shapes in
+		// the same place, which is unreadable.
+		const showWrap = view.show === 'wrap' || view.show === 'both';
+
+		if (this.model) this.model.visible = showModel && shaded;
+		if (this.modelWire) this.modelWire.visible = showModel && wire;
+		if (view.modelMaterial && view.modelMaterial !== this.modelMaterialMode) {
+			this.applyModelMaterial(view.modelMaterial);
+		}
+
+		if (this.cage) this.cage.visible = showWrap && !this.wrap;
+		if (this.wrap) this.wrap.visible = showWrap && shaded;
+		if (this.wrapWire) this.wrapWire.visible = showWrap && wire;
+
+		this.invalidate();
+	}
+
+	/**
+	 * Remembered so the material can be rebuilt when the MODEL changes, not only
+	 * when the user picks a different one — see the note in setModel.
+	 */
+	applyWrapMaterial(presetId, overrides) {
+		this._wrapSpec = { presetId, overrides };
+		this.wrapMaterial.dispose();
+		this.wrapMaterial = buildWrapMaterial(presetId, overrides, this.modelDiameter);
+		if (this.wrap) this.wrap.material = this.wrapMaterial;
+		this.invalidate();
+	}
+
+	applyEnvironment(id, intensity, rotationDegrees) {
+		if (id === CUSTOM_ENVIRONMENT_ID) {
+			if (this.environments.custom) this.scene.environment = this.environments.custom;
+		} else {
+			this.scene.environment = this.environments.get(findEnvironment(id));
+		}
+		this.scene.environmentIntensity = intensity;
+		const radians = THREE.MathUtils.degToRad(rotationDegrees);
+		this.scene.environmentRotation = new THREE.Euler(0, radians, 0);
+		this.scene.backgroundRotation = new THREE.Euler(0, radians, 0);
+		this.invalidate();
+	}
+
+	async loadCustomEnvironment(file) {
+		const texture = await this.environments.loadCustom(file);
+		this.scene.environment = texture;
+		this.invalidate();
+		return texture;
+	}
+
+	/**
+	 * Backdrop. Independent of the lighting on purpose — see the note in
+	 * config/environments.js.
+	 */
+	applyBackground(id) {
+		const background = findBackground(id);
+		if (background.color === null) {
+			this.scene.background = this.scene.environment;
+			this.scene.backgroundBlurriness = 0.25;
+		} else {
+			this.scene.background = new THREE.Color().setStyle(background.color, THREE.SRGBColorSpace);
+			this.scene.backgroundBlurriness = 0;
+		}
+		this.invalidate();
+	}
+
+	/* --- camera --------------------------------------------------------- */
+
+	/** Frame everything currently in the scene. */
+	frameContents({ animate = false } = {}) {
+		const box = new THREE.Box3();
+		for (const object of [this.model, this.cage, this.wrap]) {
+			if (object?.visible !== false && object) box.expandByObject(object);
+		}
+		if (box.isEmpty()) return;
+
+		const sphere = box.getBoundingSphere(new THREE.Sphere());
+		const fov = THREE.MathUtils.degToRad(this.camera.fov);
+		// Account for a narrow viewport: with a portrait aspect ratio the
+		// horizontal field of view is the limiting one, and fitting to the
+		// vertical alone crops the sides.
+		const horizontalFov = 2 * Math.atan(Math.tan(fov / 2) * this.camera.aspect);
+		const distance = sphere.radius / Math.sin(Math.min(fov, horizontalFov) / 2);
+
+		const direction = new THREE.Vector3()
+			.subVectors(this.camera.position, this.controls.target)
+			.normalize();
+		if (direction.lengthSq() < 1e-6) direction.set(0.6, 0.42, 0.75).normalize();
+
+		const target = sphere.center.clone();
+		const position = target.clone().addScaledVector(direction, distance * 1.15);
+
+		this.camera.near = Math.max(distance / 1000, 1e-4);
+		this.camera.far = distance * 100;
+		this.camera.updateProjectionMatrix();
+
+		if (animate) {
+			this._animateCamera(position, target);
+		} else {
+			this.camera.position.copy(position);
+			this.controls.target.copy(target);
+			this.controls.update();
+		}
+		this.invalidate();
+	}
+
+	_animateCamera(position, target, durationMs = 420) {
+		const startPosition = this.camera.position.clone();
+		const startTarget = this.controls.target.clone();
+		const startTime = performance.now();
+
+		const step = () => {
+			const t = Math.min(1, (performance.now() - startTime) / durationMs);
+			// Smoothstep; a linear move reads as mechanical on a camera.
+			const eased = t * t * (3 - 2 * t);
+			this.camera.position.lerpVectors(startPosition, position, eased);
+			this.controls.target.lerpVectors(startTarget, target, eased);
+			this.controls.update();
+			this.invalidate();
+			if (t < 1) requestAnimationFrame(step);
+		};
+		requestAnimationFrame(step);
+	}
+
+	/** Move the camera to a named axis view, keeping the current framing. */
+	setView(axis) {
+		const target = this.controls.target.clone();
+		const distance = this.camera.position.distanceTo(target);
+		const directions = {
+			front: [0, 0, 1], back: [0, 0, -1],
+			left: [-1, 0, 0], right: [1, 0, 0],
+			top: [0, 1, 0], bottom: [0, -1, 0],
+			iso: [0.6, 0.42, 0.75],
+		};
+		const d = directions[axis] ?? directions.iso;
+		const direction = new THREE.Vector3(d[0], d[1], d[2]).normalize();
+		this._animateCamera(target.clone().addScaledVector(direction, distance), target);
+	}
+}

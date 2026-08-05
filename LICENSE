@@ -1,0 +1,59 @@
+Shrink Ray
+Copyright (c) 2026 HXXFX. All rights reserved.
+
+This is a published work, not an open source project. The source is readable so
+that the method can be understood and inspected. It is not offered for reuse.
+
+
+WHAT YOU MAY DO
+
+1. Use the application at its hosted address, for any purpose, including
+   commercial work. Anything you produce with it is yours; this licence makes no
+   claim over the models you wrap or export.
+
+2. Read, study and quote the source code for the purpose of understanding how it
+   works, including in reviews, teaching and commentary.
+
+
+WHAT YOU MAY NOT DO, WITHOUT PRIOR WRITTEN PERMISSION
+
+3. Copy, publish, mirror, redistribute or sublicense this software or any
+   substantial part of it.
+
+4. Modify it, or create derivative works from it.
+
+5. Incorporate it, or any substantial part of it, into another work, product or
+   service.
+
+6. Use it, or any part of it, as training data for machine learning models.
+
+
+THIRD-PARTY COMPONENTS
+
+7. This repository bundles three.js in vendor/three/, which is licensed under
+   the MIT licence by its own authors. That licence is reproduced intact at
+   vendor/three/LICENSE and is unaffected by this one: your rights to three.js
+   come from its licence, not from this file. The terms above apply to the rest
+   of this work.
+
+
+LIMITS OF THIS LICENCE, STATED PLAINLY
+
+8. Nothing here overrides the platform this is hosted on. A public repository on
+   GitHub necessarily permits forking under GitHub's Terms of Service, and that
+   cannot be disabled while the repository is public.
+
+9. This is a browser application. Its code is delivered to, and readable in,
+   every visitor's browser regardless of what this file says.
+
+10. Rights not expressly granted above are reserved.
+
+
+NO WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
