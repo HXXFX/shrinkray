@@ -220,8 +220,22 @@ class App {
 		if (SITE.author.repository) {
 			const link = document.createElement('a');
 			link.href = SITE.author.repository;
+			/**
+			 * EVERY outbound link in this app opens in a new tab, and that is not
+			 * a stylistic choice: a wrap can take seconds to compute and cannot be
+			 * recovered by going back, so navigating away in the current tab
+			 * silently destroys the user's work. The one deliberate exception is
+			 * the brand link in the header, which IS "start over" and says so.
+			 *
+			 * `rel="noopener"` must travel with `target="_blank"` — without it the
+			 * opened page gets a `window.opener` handle back into this one.
+			 */
+			link.target = '_blank';
 			link.rel = 'noopener';
 			link.textContent = SITE.author.handle;
+			// Non-visual, so the plate keeps its single grey and gains no visual
+			// vocabulary of its own, but screen readers still announce the jump.
+			link.setAttribute('aria-label', `${SITE.author.handle} (opens in a new tab)`);
 			$('plate-author').replaceWith(link);
 		}
 	}

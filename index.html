@@ -100,11 +100,19 @@
 				<!-- One grey for the whole plate: no underline, no brighter link
 				     colour, no weight change. Hover and focus reveal the link.
 				     Only the imprint's NAME is the link — "A … SOLUTION" is the
-				     sentence around it, not part of the destination. -->
+				     sentence around it, not part of the destination.
+
+				     Both plate links open in a NEW TAB. A wrap takes seconds to
+				     compute and cannot be recovered with the back button, so a
+				     same-tab navigation from here silently destroys the user's
+				     work. Keep target and rel together: rel="noopener" without
+				     target does nothing, and target without rel hands the opened
+				     page a window.opener handle back into this one. -->
 				<p class="plate">
 					<span class="plate-line">
 						<span id="plate-name">SHRINK RAY</span><span aria-hidden="true"> · </span>A
-						<a href="https://windnoise.org" rel="noopener">WINDNOISE</a>
+						<a href="https://windnoise.org" target="_blank" rel="noopener"
+						   aria-label="Windnoise (opens in a new tab)">WINDNOISE</a>
 						SOLUTION<span aria-hidden="true"> · </span><span id="plate-author">HXXFX</span>
 					</span>
 					<!-- Second line of the SAME stamp, not a notice bolted under it.
