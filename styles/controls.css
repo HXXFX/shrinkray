@@ -369,6 +369,22 @@ input[type="color"]:focus-visible { outline: 2px solid var(--pink); outline-offs
 	text-transform: uppercase;
 	color: var(--text-faint);
 }
+/*
+ * Two lines, ONE stamp.
+ *
+ * The copyright is a second line of the same marking, not a notice bolted
+ * underneath it, so it inherits everything: the same mono, the same
+ * letterspacing, the same single grey. No smaller size, no dimmer colour, no
+ * rule between them — every one of those would cut the stamp into two things
+ * and turn provenance into a legal footer.
+ *
+ * `display: block` rather than a <br>, because the parent sets
+ * `white-space: nowrap` to stop either line wrapping mid-phrase, and a break
+ * inside a nowrap run is fragile. 1.55 leading keeps the pair reading as a
+ * block rather than as two separate remarks.
+ */
+.plate-line { display: block; line-height: 1.55; }
+
 .plate a { color: inherit; text-decoration: none; }
 .plate a:hover { color: var(--pink-text); }
 .plate a:focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; border-radius: 2px; }

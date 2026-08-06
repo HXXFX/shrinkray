@@ -213,6 +213,10 @@ class App {
 		window.addEventListener('keydown', (event) => this.onKey(event));
 
 		$('plate-name').textContent = SITE.name.toUpperCase();
+		// Uppercasing happens in CSS for the rest of the plate, but the string is
+		// built here so the source of truth stays config/site.js.
+		$('plate-copyright').textContent =
+			`© ${SITE.copyright.year} ${SITE.copyright.holder} · ${SITE.copyright.reserved}`;
 		if (SITE.author.repository) {
 			const link = document.createElement('a');
 			link.href = SITE.author.repository;
@@ -665,7 +669,13 @@ class App {
 			this.log.write(
 				`Fit: worst penetration ${(stats.fit.rawPenetration * 100).toPrecision(2)}% of model size, `
 				+ `mean standoff ${(stats.fit.meanStandoff * 100).toPrecision(2)}%, `
-				+ `${stats.fit.nonManifoldEdges === 0 ? 'fully closed' : `${formatCount(stats.fit.nonManifoldEdges)} open edges`}.`,
+				// "non-manifold", not "open". countNonManifoldEdges counts every
+				// edge NOT shared by exactly two triangles, which is two different
+				// faults: an edge with one triangle is a hole, an edge with three
+				// or more is a surface folded onto itself. Calling both "open"
+				// sends you looking for a hole that is not there — it cost real
+				// time once already.
+				+ `${stats.fit.nonManifoldEdges === 0 ? 'fully closed' : `${formatCount(stats.fit.nonManifoldEdges)} non-manifold edges`}.`,
 				stats.fit.nonManifoldEdges === 0 ? 'muted' : 'warn',
 			);
 		}

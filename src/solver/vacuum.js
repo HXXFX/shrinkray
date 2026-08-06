@@ -25,6 +25,7 @@
  */
 
 import { makeQueryResult } from '../geom/bvh.js';
+import { collapseShortEdges } from '../geom/collapse.js';
 import { laplacianStep, enforceOutside, taubinSmooth } from './relax.js';
 
 /**
@@ -86,6 +87,27 @@ const ANCHOR_RESIDUAL = 0.12;
 const CONTACT_FRACTION = 1e-3;
 
 /**
+ * How often to collapse the sheet's surplus, in passes. See the long note at
+ * the call site for what it fixes and the measurements behind it.
+ *
+ * Every 10 is not fine-tuned — 6 and 15 were not measurably different on the
+ * sample. What matters is that it happens repeatedly DURING the solve rather
+ * than once at the end: a collapse only helps if the freed vertices then get
+ * another chance to conform.
+ */
+const COLLAPSE_EVERY = 10;
+
+/**
+ * Vertices closer together than this fraction of MODEL SIZE are merged.
+ *
+ * A fraction of model size rather than of edge length, so it means the same
+ * thing on a bolt and on a building. Swept on the sample: 0.1% barely helps,
+ * 0.4% halves the fold percentage again but takes a third of the triangles with
+ * it. 0.2% is where the quality is bought without visibly thinning the mesh.
+ */
+const COLLAPSE_TOLERANCE = 0.002;
+
+/**
  * @param {import('../geom/mesh.js').IndexedMesh} cage mutated in place
  * @param {import('../geom/mesh.js').IndexedMesh} target
  * @param {import('../geom/bvh.js').BVH} bvh over the target
@@ -100,12 +122,14 @@ export function vacuum(cage, target, bvh, options, onProgress = () => {}) {
 		iterations = 60,
 		offset = 0,
 		postSmooth = 2,
+		collapseEvery = COLLAPSE_EVERY,
 	} = options;
 
-	const positions = cage.positions;
-	const vertexCount = cage.vertexCount;
-	const adjacency = cage.adjacency;
-	const scratch = new Float32Array(positions.length);
+	// `let`, not `const`: collapsing edges partway through replaces all four.
+	let positions = cage.positions;
+	let vertexCount = cage.vertexCount;
+	let adjacency = cage.adjacency;
+	let scratch = new Float32Array(positions.length);
 	const query = makeQueryResult();
 
 	const modelSize = target.bounds.radius * 2;
@@ -115,7 +139,7 @@ export function vacuum(cage, target, bvh, options, onProgress = () => {}) {
 
 	// Per-vertex relaxation multiplier, rebuilt every pass: 1 where the sheet is
 	// spanning free space, ANCHOR_RESIDUAL where it is resting on the model.
-	const freedom = new Float32Array(vertexCount).fill(1);
+	let freedom = new Float32Array(vertexCount).fill(1);
 
 	/*
 	 * Spanning RAISES the tension. This used to be inverted — it read
@@ -217,6 +241,64 @@ export function vacuum(cage, target, bvh, options, onProgress = () => {}) {
 		laplacianStep(positions, adjacency, iterationTension, scratch, freedom);
 		corrections += enforceOutside(positions, bvh, offset, query);
 		cage.invalidate();
+
+		/*
+		 * Collapse the surplus, every COLLAPSE_EVERY passes.
+		 *
+		 * This is the operation the sheet was missing. Wherever the model is
+		 * concave or narrower than the cage, the wrap has to cover LESS AREA than
+		 * it started with, and a fixed vertex count cannot do that — so it
+		 * buckles into pleats instead, and vertices pile up into edges of
+		 * effectively zero length. Merging those removes the surplus outright,
+		 * which is the one thing sliding vertices around can never do. (That was
+		 * tried first and failed; see the long note in relax.js.)
+		 *
+		 * IT MAKES THE SOLVE FASTER, NOT SLOWER, which is the opposite of what a
+		 * remeshing step usually costs. Every pass after a collapse has fewer
+		 * vertices to move, and that saving outweighs the weld. Measured on the
+		 * sample, against the same solve without it:
+		 *
+		 *   preset          fold%        degenerate%     time
+		 *   Dip Shell       1.08 -> 0.94  0.13 -> 0.00   2319 -> 2187 ms
+		 *   Food Wrap       6.85 -> 3.02  1.91 -> 0.03   4886 -> 4328 ms
+		 *   Shrink Chamber  9.14 -> 2.38  3.24 -> 0.06   4575 -> 3557 ms
+		 *   Air Cushion     4.10 -> 2.38 12.18 -> 0.21   5453 -> 3149 ms
+		 *
+		 * and the wrap itself is unchanged — enclosed volume and mean standoff
+		 * both hold to three decimals, so this is the same shape with a better
+		 * mesh rather than a looser one.
+		 *
+		 * The tolerance is a fraction of MODEL SIZE, not of edge length, so it
+		 * means the same thing at any scale. At 0.4% the folds fall further and
+		 * a third of the mesh goes with them; 0.2% is the point where quality is
+		 * bought without visibly thinning the result.
+		 *
+		 * IT MUST BE A REAL EDGE COLLAPSE, NOT A PROXIMITY WELD. That was tried
+		 * first: welding merges whatever is close, and two vertices on opposite
+		 * sides of a fold are close without being neighbours, so merging them
+		 * leaves edges shared by three or more triangles. It introduced up to
+		 * 7,940 non-manifold edges — 12% of the mesh — on a surface that should
+		 * have none, which breaks slicers and booleans and makes geom/sdf.js
+		 * report the wrap as not watertight. geom/collapse.js does it properly,
+		 * with the link condition and a normal-flip test; tests/watertight-check
+		 * .mjs is the guard that keeps it honest.
+		 */
+		if (collapseEvery > 0 && iter > 0 && iter % collapseEvery === 0
+			&& iter < iterations - 1) {
+			cage.invalidate();
+			const { mesh: merged } = collapseShortEdges(cage, modelSize * COLLAPSE_TOLERANCE);
+			// Guard: a collapse that removed almost everything means the tolerance
+			// is wrong for this model. Keep the mesh we had rather than ship a
+			// husk — no wrap is worse than a pleated one.
+			if (merged !== cage && merged.triangleCount > cage.triangleCount * 0.25) {
+				cage.replaceGeometry(merged.positions, merged.indices);
+				positions = cage.positions;
+				vertexCount = cage.vertexCount;
+				adjacency = cage.adjacency;
+				scratch = new Float32Array(positions.length);
+				freedom = new Float32Array(vertexCount).fill(1);
+			}
+		}
 
 		onProgress(iter / iterations, `Shrinking · pass ${iter + 1}/${iterations}`);
 

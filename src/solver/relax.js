@@ -108,6 +108,86 @@ export function taubinSmooth(positions, adjacency, iterations, lambda = 0.5, mu 
 	}
 }
 
+/*
+ * ===================================================================
+ * TANGENTIAL RELAXATION WAS TRIED HERE AND MADE THINGS WORSE.
+ * ===================================================================
+ *
+ * The wrap pleats in compressed regions: a cage shrinking onto a model has to
+ * cover LESS AREA wherever the model is concave or narrower than the cage, and
+ * every vertex in this solver only ever moves inward. Nothing slides a vertex
+ * ACROSS the surface, so the surplus has nowhere to go and the sheet folds, the
+ * way gift wrap does on anything that is not a ball.
+ *
+ * The textbook answer is tangential relaxation: displace each vertex towards
+ * its one-ring centroid, project that displacement onto the tangent plane so it
+ * redistributes without deflating, repeat. It was implemented and measured
+ * across three variants and three weights on the shipped sample. Folded-edge
+ * percentage, against the baseline:
+ *
+ *              baseline   relax seated   relax in-flight   relax all
+ *   Dip Shell     1.07        1.42–1.70      1.09–1.11      1.38–1.57
+ *   Food Wrap     6.85        8.80–11.68     6.92–7.07      8.89–10.68
+ *   Shrink Ch.    9.02       ~12             9.02–9.13      9.74–11.42
+ *
+ * Nothing improved. The in-flight column is flat because the cage starts
+ * evenly spaced, so there is nothing to redistribute until contact creates the
+ * problem. Two other failure modes turned up on the way, both worth knowing:
+ *
+ *   - Passing STALE normals (captured before the projection step moved every
+ *     vertex) leaves a normal component in the displacement, which turns this
+ *     into an undamped Laplacian. The tightest preset ran away to 36x the
+ *     model's volume.
+ *   - Even with fresh normals, the tangent plane is flat and the surface is
+ *     not, so a curvature residual survives the projection and always points
+ *     the same way. Over sixty passes it inflates the wrap — 35x volume.
+ *     Re-projecting onto the target each pass cures the inflation and shreds
+ *     the mesh instead (17-18% folded), because adjacent vertices snap to
+ *     opposite sides of thin features.
+ *
+ * WHY IT CANNOT WORK, which is the part worth keeping: moving vertices around
+ * does not remove area. Laplacian-toward-centroid equalises POSITIONS, and on
+ * an already-folded mesh the centroid sits inside the fold, so the displacement
+ * points along the pleat rather than out of it. The pleating is a vertex-BUDGET
+ * problem, not a vertex-PLACEMENT problem.
+ *
+ * THE DIAGNOSIS IS CONFIRMED, BY A SOLVER THAT ALREADY EXISTS HERE. Volumetric
+ * has no fixed vertex budget — it builds a distance field and extracts a fresh
+ * surface, so its vertex count follows the geometry. On the identical model at
+ * the identical presets:
+ *
+ *              Vacuum                    Volumetric
+ *   preset     tris     fold%   ms       tris      fold%   ms
+ *   Dip Shell   81920    1.07   1954     254032     0.08   24692
+ *   Food Wrap   81920    6.85   4522     259864     0.00   12992
+ *   Shrink Ch.  81920    9.02   4127     259720     0.00    9699
+ *   Air Cush.   81920    4.12   5393     378732     0.00   26509
+ *
+ * Zero folds, every time. That is the vertex-budget explanation demonstrated
+ * rather than argued — and it costs 3x the triangles and 3-6x the time.
+ *
+ * WHAT DID WORK, AND IT IS NOT THIS FILE: collapsing edges during the solve.
+ * See the note at the collapse step in vacuum.js. The distinction is the whole
+ * lesson — relaxation MOVES vertices, and moving vertices cannot remove area.
+ * Collapsing REMOVES them, which is the operation the sheet actually needed.
+ * Folds fell by up to 74%, degenerate edges went from 14,810 to 112, and the
+ * solve got FASTER because every later pass has fewer vertices to carry.
+ *
+ * An earlier draft of this note argued that remeshing was a doubtful fix
+ * because it would cost Vacuum its topology preservation. That reasoning was
+ * wrong twice over: a plain collapse is far lighter than the adaptive remesher
+ * being imagined, and 12% degenerate edges is a worse defect than the property
+ * being protected.
+ *
+ * Worth knowing about the DCC references: Rhino and Houdini both take the
+ * volumetric route, which sidesteps this entirely. Blender's Shrinkwrap has
+ * exactly our problem, and its answer is to remesh the cage BEFORE wrapping —
+ * a manual pre-step, not adaptive during the solve.
+ *
+ * Evidence: tests/relax-sweep.mjs for the failed attempt, tests/budget-check.mjs
+ * for the Vacuum-versus-Volumetric comparison. Re-run both before trying again.
+ */
+
 /**
  * Non-penetration constraint: push any vertex that has ended up inside the
  * target (or closer to it than `offset`) back out onto the offset surface.

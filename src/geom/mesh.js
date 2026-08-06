@@ -44,14 +44,35 @@ export class IndexedMesh {
 		return new IndexedMesh(this.positions.slice(), this.indices.slice());
 	}
 
-	/** Drops every cached derivative. Call after mutating positions in place. */
+	/**
+	 * Drops every cached derivative. Call after mutating positions in place.
+	 *
+	 * Adjacency survives, because it depends on indices only and moving vertices
+	 * cannot change it. If you change the INDICES, this is not the method you
+	 * want — use replaceGeometry, which clears adjacency too.
+	 */
 	invalidate() {
 		this._faceNormals = null;
 		this._vertexNormals = null;
 		this._pseudoNormals = null;
 		this._bounds = null;
-		// Adjacency survives: it depends on indices only, which never change
-		// during a solve. Do not add it to this list without checking that.
+	}
+
+	/**
+	 * Swap in an entirely new set of positions and indices, dropping every cache
+	 * INCLUDING adjacency.
+	 *
+	 * Exists so a solver can collapse edges partway through and carry on with the
+	 * same mesh object, rather than handing its caller a different one. The
+	 * distinction from `invalidate` matters: adjacency is keyed on indices, and
+	 * after a collapse the old adjacency describes vertices that no longer exist.
+	 * Reusing it reads neighbours past the end of the new arrays.
+	 */
+	replaceGeometry(positions, indices) {
+		this.positions = positions;
+		this.indices = indices;
+		this._adjacency = null;
+		this.invalidate();
 	}
 
 	/** { min:[x,y,z], max:[x,y,z], center:[x,y,z], size:[x,y,z], radius } */

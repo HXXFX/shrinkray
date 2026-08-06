@@ -41,7 +41,7 @@ Imports OBJ, STL, PLY, GLB, glTF, FBX, USD and USDZ. Exports OBJ, STL or GLB.
 
 ## Licence
 
-Copyright © 2026 HXXFX. All rights reserved. See [LICENSE](LICENSE).
+Copyright © 2026 Windnoise. All rights reserved. See [LICENSE](LICENSE).
 
 Shrink Ray is a published work, not an open source project. You are welcome to
 use the app and to read the source to understand how it works. Copying,

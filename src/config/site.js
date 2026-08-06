@@ -26,6 +26,24 @@ export const SITE = {
 		repository: 'https://github.com/HXXFX/shrinkray',
 	},
 
+	/**
+	 * The second line of the credit plate.
+	 *
+	 * Held here rather than typed into the markup so the year cannot drift out of
+	 * step with the one in LICENSE — they are a pair, and a notice that disagrees
+	 * with the licence file beside it is worse than no notice.
+	 *
+	 * NOT derived from `new Date()`. A copyright year is the year of publication,
+	 * not the year the page happens to be open; rolling it forward automatically
+	 * would restate the claim every January without anything having been
+	 * published.
+	 */
+	copyright: {
+		year: 2026,
+		holder: 'Windnoise',
+		reserved: 'All rights reserved',
+	},
+
 	/** Base name for exported files. */
 	exportBaseName: 'shrinkray-wrap',
 };
