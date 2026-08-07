@@ -140,10 +140,25 @@ export class Viewport {
 		object.traverse((child) => {
 			if (!child.isMesh) return;
 			this.modelOriginalMaterials.set(child, child.material);
-			// The wireframe overlay shares the shaded mesh's geometry rather than
-			// building a WireframeGeometry of its own; on a dense model that is
-			// the difference between a few megabytes and a few hundred.
-			const wire = new THREE.Mesh(child.geometry, this.modelWireMaterial);
+			/*
+			 * The wireframe overlay shares the shaded mesh's geometry rather than
+			 * building a WireframeGeometry of its own; on a dense model that is
+			 * the difference between a few megabytes and a few hundred.
+			 *
+			 * CLONED, not constructed as a plain Mesh. A plain Mesh holding a
+			 * SkinnedMesh's geometry draws the REST pose, because skinning lives
+			 * in the object (skeleton, bindMatrix) and not in the geometry — so on
+			 * a rigged model the wireframe detached from the body it was meant to
+			 * overlay. Cloning carries the skeleton, the bind matrices and the
+			 * morph influences across for free, and keeps plain meshes working
+			 * exactly as before.
+			 *
+			 * `clone(false)` is deliberate: a recursive clone would also duplicate
+			 * any bones parented under the mesh, giving the overlay its own
+			 * skeleton that no longer tracks the model's.
+			 */
+			const wire = child.clone(false);
+			wire.material = this.modelWireMaterial;
 			// Copied rather than parented, so toggling the shaded model's
 			// visibility cannot take the wireframe with it.
 			child.updateWorldMatrix(true, false);
@@ -153,7 +168,13 @@ export class Viewport {
 		});
 		this.scene.add(this.modelWire);
 
-		const box = new THREE.Box3().setFromObject(object);
+		// `precise` (the second argument) is required, not an optimisation knob.
+		// Without it Box3 uses each geometry's cached bounding box, which for a
+		// rigged mesh describes the REST pose; precise walks the vertices through
+		// getVertexPosition and so sees the posed model. modelDiameter scales the
+		// wrap material's thickness, so a rest-pose figure gives every rigged
+		// import the wrong film thickness.
+		const box = new THREE.Box3().setFromObject(object, true);
 		this.modelDiameter = box.isEmpty() ? 1 : box.getSize(new THREE.Vector3()).length();
 
 		/*
@@ -321,7 +342,10 @@ export class Viewport {
 	frameContents({ animate = false } = {}) {
 		const box = new THREE.Box3();
 		for (const object of [this.model, this.cage, this.wrap]) {
-			if (object?.visible !== false && object) box.expandByObject(object);
+			// precise, for the same reason as in setModel: a rigged model's
+			// cached bounding box is its rest pose, and framing the camera on
+			// that puts the actual model off-centre or out of shot.
+			if (object?.visible !== false && object) box.expandByObject(object, true);
 		}
 		if (box.isEmpty()) return;
 

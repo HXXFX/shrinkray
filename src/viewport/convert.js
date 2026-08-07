@@ -69,7 +69,27 @@ export function fromObject3D(root) {
 
 		const base = positions.length / 3;
 		for (let i = 0; i < positionAttribute.count; i++) {
-			vertex.fromBufferAttribute(positionAttribute, i);
+			/*
+			 * `getVertexPosition`, NOT `fromBufferAttribute`.
+			 *
+			 * The position attribute holds the REST pose. For a rigged model that
+			 * is not where the vertex is drawn: the GPU skins it from the bone
+			 * matrices, and for a morphed model it blends the morph targets in as
+			 * well. Reading the attribute directly gets the pose the artist
+			 * modelled in, not the pose on screen — so the cage was built around a
+			 * body that was not there, and the model sat outside its own wrap.
+			 *
+			 * Measured on the two reported files: the bounding-box centre moved by
+			 * 53% of model size on a rigged cat, and 70% on a rigged figure whose
+			 * height and depth were swapped outright (a Z-up USD whose up-axis
+			 * correction lives in the skeleton, so the node matrix never sees it).
+			 *
+			 * Mesh.getVertexPosition applies morph targets; SkinnedMesh overrides
+			 * it to apply bone transforms too. It returns MESH-LOCAL space, which
+			 * is exactly what matrixWorld then expects — the same order the vertex
+			 * shader uses. Do not reorder these two lines.
+			 */
+			object.getVertexPosition(i, vertex);
 			vertex.applyMatrix4(object.matrixWorld);
 			positions.push(vertex.x, vertex.y, vertex.z);
 		}
