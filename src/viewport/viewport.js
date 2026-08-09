@@ -383,6 +383,39 @@ export class Viewport {
 	}
 
 	/**
+	 * Run `fn(model)` with the file's OWN materials in place, then put the
+	 * viewport back exactly as it was.
+	 *
+	 * Export needs this. Two things in here quietly replace a model's materials
+	 * for display reasons — clay mode, and the opaque-queue forcing that makes
+	 * the model visible through a transmissive wrap — and neither belongs in a
+	 * saved file. Without this, the same export would produce different
+	 * materials depending on which view happened to be on screen: cut-out
+	 * alpha if the wrap was showing, flat grey clay if that was toggled.
+	 *
+	 * This is the one deliberate exception to what-you-see-is-what-you-get.
+	 * Clay is a way of looking at geometry, not a material anyone means to keep,
+	 * and the alphaTest swap is an internal workaround for a renderer
+	 * limitation. "Download the model" means the model as it was imported.
+	 */
+	async withAuthoredModel(fn) {
+		const clay = this.modelMaterialMode === 'clay' && this.modelOriginalMaterials;
+		this._releaseForcedOpaque();
+		if (clay) {
+			for (const [mesh, original] of this.modelOriginalMaterials) mesh.material = original;
+		}
+		try {
+			return await fn(this.model);
+		} finally {
+			if (clay) {
+				for (const [mesh] of this.modelOriginalMaterials) mesh.material = this.modelMaterial;
+			}
+			this._syncModelTransparency();
+			this.invalidate();
+		}
+	}
+
+	/**
 	 * Hand back every material this class modified.
 	 *
 	 * Call before anything that reassigns `mesh.material` or disposes the model —

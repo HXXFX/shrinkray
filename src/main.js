@@ -47,6 +47,15 @@ const CAGE_REBUILD_DELAY = 160;
  */
 const AUTO_RUN_DELAY = 320;
 
+/**
+ * Above this, an export that included the model says why it is so big.
+ *
+ * 64 MB is chosen to sit well clear of any wrap-only file — the densest of
+ * those measured under 2 MB — so the note only ever fires on the texture cost
+ * it is actually describing, never on geometry.
+ */
+const LARGE_EXPORT_WARNING_BYTES = 64 * 1024 * 1024;
+
 class App {
 	constructor() {
 		this.values = defaultValues();
@@ -737,10 +746,40 @@ class App {
 	async download() {
 		if (!this.wrapGeometry) return;
 		try {
+			const withModel = this.values.exportContents === 'wrapAndModel';
+			if (withModel && !this.viewport.model) {
+				this.log.write('No model loaded, so the wrap was saved on its own.', 'warn');
+			}
 			const base = `${SITE.exportBaseName}-${this.values.method}`;
-			const { bytes, filename } = await exportWrap(this.wrapGeometry, this.values.exportFormat, base);
-			this.log.write(`Saved ${filename} (${formatBytes(bytes)}).`, 'ok');
+			// withAuthoredModel, not viewport.model directly: clay mode and the
+			// opaque-queue forcing that makes the model visible through a
+			// transmissive wrap both swap materials for display, and neither
+			// should end up in the file.
+			const { bytes, filename, wroteModel } = await this.viewport.withAuthoredModel(
+				async (model) => {
+					const included = withModel ? model : null;
+					const saved = await exportWrap(
+						this.wrapGeometry, this.values.exportFormat, base, included);
+					return { ...saved, wroteModel: !!included };
+				});
+			const what = wroteModel ? 'wrap and model' : 'wrap';
+			this.log.write(`Saved ${what}: ${filename} (${formatBytes(bytes)}).`, 'ok');
 			this.log.setStatus(`Saved ${filename} (${formatBytes(bytes)})`, 'done');
+			/*
+			 * Including a textured model in a GLB is expensive in a way nothing on
+			 * screen hints at, so say so once it has happened rather than letting
+			 * the number pass without comment.
+			 *
+			 * GLTFExporter re-encodes every texture as PNG — it only does
+			 * otherwise when a texture carries userData.mimeType — and PNG is a
+			 * poor fit for photographic maps. Measured: a 20 MB source car with 24
+			 * textures came out at 332 MB. The geometry is a small fraction of it.
+			 */
+			if (wroteModel && bytes > LARGE_EXPORT_WARNING_BYTES) {
+				this.log.write(
+					`That file is large because the model's textures are stored uncompressed. `
+					+ `Choosing "Wrap only", or a format other than GLB, avoids it.`, 'warn');
+			}
 		} catch (error) {
 			this.log.write(`Export failed: ${error.message}`, 'error');
 			this.log.setStatus(`Export failed: ${error.message}`, 'error');

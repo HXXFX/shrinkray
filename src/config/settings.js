@@ -655,6 +655,29 @@ export const PARAMS = {
 		hint: 'Re-runs the shrink whenever you change a setting, as soon as you let go of the control. Handy for Vacuum and Conform; Volumetric can take several seconds a time.',
 	},
 
+	/**
+	 * Whether the saved file carries the model as well as the wrap.
+	 *
+	 * Wrap only is the default because it is what the tool is for, and because
+	 * the model is already on the user's disk — a file that silently doubled in
+	 * size to hand back something they supplied would be a poor default.
+	 *
+	 * Listed BEFORE the format on purpose: what is in the file is a bigger
+	 * decision than how it is encoded, and it changes which formats are a
+	 * sensible pick (see the hint on `exportFormat`).
+	 */
+	exportContents: {
+		type: 'select',
+		label: 'Include',
+		default: 'wrap',
+		options: [
+			{ value: 'wrap', label: 'Wrap only' },
+			{ value: 'wrapAndModel', label: 'Wrap and model' },
+		],
+		scope: 'view',
+		hint: 'Wrap and model keeps the two aligned in one file, so the wrap can be checked against what it was made from. The model is written exactly as it sits on screen, including its pose.',
+	},
+
 	exportFormat: {
 		type: 'select',
 		label: 'Format',
@@ -665,7 +688,7 @@ export const PARAMS = {
 			{ value: 'stl', label: 'STL — Stereolithography' },
 		],
 		scope: 'view',
-		hint: 'GLB keeps everything in one file and is the safest choice. OBJ is text and opens anywhere. STL is geometry only, for 3D printing.',
+		hint: 'GLB keeps everything in one file and is the safest choice, and the only one that carries the model’s materials and textures. OBJ is text and opens anywhere. STL is geometry only, for 3D printing.',
 	},
 
 	background: {
@@ -822,7 +845,7 @@ export const RENDER_GROUPS = [
 /** Step 4. One format, one button — see the Download section in index.html. */
 export const PROCESS_PARAMS = ['autoRun'];
 
-export const DOWNLOAD_PARAMS = ['exportFormat'];
+export const DOWNLOAD_PARAMS = ['exportContents', 'exportFormat'];
 
 /** A fresh values object with every parameter at its default. */
 export function defaultValues() {
