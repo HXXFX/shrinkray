@@ -25,6 +25,16 @@ import {
 } from './materials.js';
 import { findEnvironment, findBackground, CUSTOM_ENVIRONMENT_ID } from '../config/environments.js';
 
+/**
+ * Cutoff used when a model's blended materials are pushed into the opaque queue
+ * so they survive the transmission pass — see `_syncModelTransparency`.
+ *
+ * Mid-range on purpose. Lower keeps nearly every texel and lets faint alpha
+ * read as solid; higher eats the soft edge of a decal. Half is the usual
+ * choice for masked materials and is what glTF's alphaCutoff defaults to.
+ */
+const MODEL_CUTOUT_ALPHA = 0.5;
+
 export class Viewport {
 	/** @param {HTMLElement} container */
 	constructor(container, { accentColor = '#ff2d95' } = {}) {
@@ -69,6 +79,12 @@ export class Viewport {
 		this.modelWire = null;              // Group of overlay meshes sharing its geometry
 		this.modelOriginalMaterials = null; // so clay mode is reversible
 		this.modelMaterialMode = 'original';
+		// Separate from modelOriginalMaterials on purpose: that one swaps whole
+		// materials for clay mode, this one flips two flags on the materials that
+		// are there. They must not be merged — clay can be toggled while a wrap is
+		// on screen, and each has to unwind independently.
+		this._modelForcedOpaque = false;
+		this._forcedOpaqueMaterials = null;
 		this.cage = null;
 		this.wrap = null;
 		this.wrapWire = null;
@@ -211,6 +227,9 @@ export class Viewport {
 			this.modelWire = null;
 		}
 		if (!this.model) return;
+		// Before dispose: these materials are about to be destroyed, but the map
+		// holding them must not outlive them and reach a new model's materials.
+		this._releaseForcedOpaque();
 		this.scene.remove(this.model);
 		// Only geometries and materials that came with the file. The shared clay
 		// and wireframe materials are owned by this class and must survive.
@@ -239,9 +258,13 @@ export class Viewport {
 	applyModelMaterial(mode) {
 		this.modelMaterialMode = mode;
 		if (!this.model || !this.modelOriginalMaterials) return;
+		// Release BEFORE reassigning: the saved flags are keyed by material, and
+		// swapping in clay would strand the file's own materials mid-edit.
+		this._releaseForcedOpaque();
 		for (const [mesh, original] of this.modelOriginalMaterials) {
 			mesh.material = mode === 'clay' ? this.modelMaterial : original;
 		}
+		this._syncModelTransparency();
 		this.invalidate();
 	}
 
@@ -257,6 +280,9 @@ export class Viewport {
 			this.wrapWire = new THREE.Mesh(geometry, this.wireMaterial);
 			this.scene.add(this.wrapWire);
 		}
+		// A wrap appearing or going away changes whether the model has to be in
+		// the opaque queue.
+		this._syncModelTransparency();
 		this.invalidate();
 	}
 
@@ -285,7 +311,95 @@ export class Viewport {
 		if (this.wrap) this.wrap.visible = showWrap && shaded;
 		if (this.wrapWire) this.wrapWire.visible = showWrap && wire;
 
+		this._syncModelTransparency();
 		this.invalidate();
+	}
+
+	/**
+	 * Put the model's materials in the OPAQUE queue while it is being viewed
+	 * through a transmissive wrap, and hand them back the moment it is not.
+	 *
+	 * THE PROBLEM. three.js fills the buffer that a transmissive material samples
+	 * from the opaque render list alone — `renderObjects(opaqueObjects, ...)` in
+	 * WebGLRenderer's transmission pass. Anything with `transparent: true` is
+	 * never drawn into it, so a model whose materials declare alpha blending is
+	 * simply ABSENT when you look at it through the wrap. Reported as "the
+	 * texture disappears"; it is the whole mesh, and it comes back when the
+	 * camera ends up inside the shell, because then nothing is being sampled
+	 * through transmission at all.
+	 *
+	 * Measured on a rigged GT3 car: 74 of its 106 materials are flagged
+	 * transparent, and the body vanished while the wheels — the 32 that are not
+	 * flagged — stayed visible.
+	 *
+	 * WHY NOT FIX IT AT IMPORT. The flag is correct. Those materials genuinely
+	 * declare opacity from their texture's alpha (USDComposer only sets it when
+	 * the USD material connects opacity), and the alpha is genuinely partial:
+	 * 7.9% of texels at native resolution, so it is not a cutout misread as a
+	 * blend. Forcing them opaque for good would change the model in Model view
+	 * too, where nothing is wrong.
+	 *
+	 * WHAT THIS DOES. `alphaTest` keeps a material in the opaque queue while
+	 * still discarding its clear texels, so glass and decal cutouts survive as
+	 * hard-edged holes rather than turning into solid panels. The trade is real
+	 * but confined: soft alpha edges harden, and only while a transmissive wrap
+	 * is on screen, where the alternative is seeing no model whatsoever.
+	 *
+	 * Restoring is not optional. These are the file's own materials, `dispose`
+	 * runs over them in clearModel, and a user switching back to Model view must
+	 * get exactly what the artist authored.
+	 */
+	_syncModelTransparency() {
+		const wrapIsTransmissive = !!(this.wrap?.visible && this.wrapMaterial?.transmission > 0);
+		const wanted = wrapIsTransmissive && !!this.model?.visible;
+		if (wanted === this._modelForcedOpaque) return;
+
+		if (wanted) {
+			// Keyed by material, not by mesh: one material is often shared by many
+			// meshes, and restoring it once per mesh would overwrite the saved
+			// values with the already-modified ones.
+			this._forcedOpaqueMaterials = new Map();
+			this.model.traverse((child) => {
+				if (!child.isMesh) return;
+				for (const material of [child.material].flat()) {
+					// opacity < 1 is a whole-surface fade with no alpha channel to
+					// test against; a cutout cannot express it, so leave it alone
+					// and accept that it stays invisible through the wrap.
+					if (!material || !material.transparent || material.opacity < 1) continue;
+					if (this._forcedOpaqueMaterials.has(material)) continue;
+					this._forcedOpaqueMaterials.set(material, {
+						transparent: material.transparent,
+						alphaTest: material.alphaTest,
+					});
+					material.transparent = false;
+					material.alphaTest = MODEL_CUTOUT_ALPHA;
+					material.needsUpdate = true;
+				}
+			});
+			this._modelForcedOpaque = true;
+		} else {
+			this._releaseForcedOpaque();
+		}
+	}
+
+	/**
+	 * Hand back every material this class modified.
+	 *
+	 * Call before anything that reassigns `mesh.material` or disposes the model —
+	 * clay mode, a new import, clearModel. The saved values are keyed by the
+	 * material object, so once a mesh stops pointing at it there is no route back
+	 * to it and the file's own material would be left permanently cut out.
+	 */
+	_releaseForcedOpaque() {
+		if (this._forcedOpaqueMaterials) {
+			for (const [material, saved] of this._forcedOpaqueMaterials) {
+				material.transparent = saved.transparent;
+				material.alphaTest = saved.alphaTest;
+				material.needsUpdate = true;
+			}
+			this._forcedOpaqueMaterials = null;
+		}
+		this._modelForcedOpaque = false;
 	}
 
 	/**
@@ -297,6 +411,9 @@ export class Viewport {
 		this.wrapMaterial.dispose();
 		this.wrapMaterial = buildWrapMaterial(presetId, overrides, this.modelDiameter);
 		if (this.wrap) this.wrap.material = this.wrapMaterial;
+		// Switching between a transmission film and an opaque one (cloth, clay,
+		// foil) changes whether the model needs forcing at all.
+		this._syncModelTransparency();
 		this.invalidate();
 	}
 
