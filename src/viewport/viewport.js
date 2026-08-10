@@ -362,14 +362,40 @@ export class Viewport {
 			this.model.traverse((child) => {
 				if (!child.isMesh) return;
 				for (const material of [child.material].flat()) {
-					if (!material || !material.transparent) continue;
+					// `transmission` matters as much as `transparent`, and catching
+					// only the latter missed an entire second way in. three.js sorts
+					// a material with transmission into its TRANSMISSIVE list, which
+					// the transmission pass excludes just as it excludes transparent
+					// ones — so a model with glass of its own disappears through the
+					// wrap exactly like a blended one.
+					//
+					// It reads as corruption rather than absence, which is why it was
+					// reported as "the texture is messed up": on a boot with 11 of 53
+					// materials transmissive, the translucent red upper dropped out
+					// and the green base layer beneath it showed through instead. The
+					// model looked wrongly textured, not partly missing.
+					if (!material) continue;
+					const blended = material.transparent || material.transmission > 0;
+					if (!blended) continue;
 					if (this._forcedOpaqueMaterials.has(material)) continue;
 					this._forcedOpaqueMaterials.set(material, {
 						transparent: material.transparent,
 						alphaTest: material.alphaTest,
+						transmission: material.transmission,
 					});
+					// Zeroing transmission drops the see-through look of those parts
+					// for as long as the wrap is up. They keep their own colour and
+					// maps, so the model still reads as itself — measured on that
+					// boot, the wrapped view became indistinguishable from the
+					// unwrapped one.
+					const wasTransparent = material.transparent;
+					if (material.transmission > 0) material.transmission = 0;
 					material.transparent = false;
 					/*
+					 * A cutout ONLY for materials that were actually blended. A
+					 * purely transmissive one never used its alpha channel, so
+					 * handing it a cutoff would punch holes that were never there.
+					 *
 					 * THE CUTOFF DEPENDS ON `opacity`, and getting this wrong makes
 					 * the model vanish rather than merely look different.
 					 *
@@ -383,7 +409,9 @@ export class Viewport {
 					 * shown solid instead. Losing the fade is a smaller lie than
 					 * losing the model, and it lasts only while the wrap is on screen.
 					 */
-					material.alphaTest = material.opacity < 1 ? 0 : MODEL_CUTOUT_ALPHA;
+					if (wasTransparent) {
+						material.alphaTest = material.opacity < 1 ? 0 : MODEL_CUTOUT_ALPHA;
+					}
 					material.needsUpdate = true;
 				}
 			});
@@ -439,6 +467,7 @@ export class Viewport {
 			for (const [material, saved] of this._forcedOpaqueMaterials) {
 				material.transparent = saved.transparent;
 				material.alphaTest = saved.alphaTest;
+				material.transmission = saved.transmission;
 				material.needsUpdate = true;
 			}
 			this._forcedOpaqueMaterials = null;
