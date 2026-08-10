@@ -232,11 +232,16 @@ export function buildBoxCage(target, { resolution, padding }) {
 	const segments = BOX_SEGMENTS[resolution] ?? 16;
 	const mesh = boxGrid(segments);
 	const pad = radius * padding;
+	// Relative floor, for the same reason as the weld tolerance in buildCage: an
+	// absolute one is enormous on a very small model and would inflate the cage
+	// rather than guard it. It exists only so a flat axis — a plane has size 0 in
+	// one direction — does not collapse the box to zero thickness.
+	const floor = radius > 0 ? radius * 1e-6 : Number.EPSILON;
 	scaleAbout(
 		mesh, center,
-		Math.max(size[0] / 2 + pad, 1e-6),
-		Math.max(size[1] / 2 + pad, 1e-6),
-		Math.max(size[2] / 2 + pad, 1e-6),
+		Math.max(size[0] / 2 + pad, floor),
+		Math.max(size[1] / 2 + pad, floor),
+		Math.max(size[2] / 2 + pad, floor),
 	);
 	return mesh;
 }
@@ -456,10 +461,24 @@ export function buildCage(presetId, target, options) {
 	if (!builder) throw new Error(`Unknown cage preset "${presetId}"`);
 
 	const raw = builder(target, options);
-	// Welding matters here, not just for the target: the box and cylinder
-	// builders emit duplicate vertices along their seams, and an unwelded seam
-	// tears open the moment relaxation starts pulling on it.
-	const cage = weld(raw, Math.max(1e-6, target.bounds.radius * 1e-5));
+	/*
+	 * Welding matters here, not just for the target: the box and cylinder
+	 * builders emit duplicate vertices along their seams, and an unwelded seam
+	 * tears open the moment relaxation starts pulling on it.
+	 *
+	 * THE TOLERANCE IS PURELY RELATIVE, and the absolute floor this used to
+	 * carry was a real bug. `Math.max(1e-6, radius * 1e-5)` looks like a safety
+	 * net, but on a model 2e-5 across the floor wins and becomes about 6% of the
+	 * radius — so it welded cage vertices that had to stay distinct. Measured on
+	 * a 2e-5 torus knot: the wrap came out at 5,792 triangles instead of 19,970
+	 * and reported 32 non-manifold edges, while every scale from 1e-3 to 1e7
+	 * produced an identical, watertight result.
+	 *
+	 * The only thing a floor has to prevent is a tolerance of zero, which would
+	 * make weld's 1/tolerance infinite. Guard that case alone.
+	 */
+	const radius = target.bounds.radius;
+	const cage = weld(raw, radius > 0 ? radius * 1e-5 : Number.EPSILON);
 
 	// The sphere preset contains by construction, so skip the check for it —
 	// it is the default, and the cost is a full BVH build plus a ray per target

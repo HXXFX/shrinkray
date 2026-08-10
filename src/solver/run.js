@@ -35,11 +35,24 @@ export class SolverSession {
 		onProgress(0.05, 'Reading mesh');
 		const raw = new IndexedMesh(positions, indices);
 
-		// Tolerance is relative to the model so it means the same thing at any
-		// scale. 1e-5 of the diameter is far below any real modelling precision
-		// and well above float32 noise from an exporter.
+		/*
+		 * Tolerance is relative to the model so it means the same thing at any
+		 * scale. 1e-5 of the diameter is far below any real modelling precision
+		 * and well above float32 noise from an exporter.
+		 *
+		 * AND IT HAS TO STAY RELATIVE. This carried a `Math.max(…, 1e-9)` floor,
+		 * which quietly stopped being a floor and started being the whole value
+		 * once the model was small enough: on a 2e-9 mesh it was around 60% of
+		 * the radius, and welding at that distance merged a 960-triangle knot
+		 * down to 44 triangles before the solver ever saw it. The comment above
+		 * had claimed scale independence the entire time.
+		 *
+		 * The only case a floor must handle is a radius of zero — every vertex at
+		 * one point — where the tolerance would be zero and weld's 1/tolerance
+		 * infinite.
+		 */
 		const rawBounds = raw.bounds;
-		const tolerance = Math.max(rawBounds.radius * 1e-5, 1e-9);
+		const tolerance = rawBounds.radius > 0 ? rawBounds.radius * 1e-5 : Number.EPSILON;
 
 		onProgress(0.2, 'Welding vertices');
 		this.target = weld(raw, tolerance);

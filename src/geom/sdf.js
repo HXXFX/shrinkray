@@ -61,7 +61,16 @@ export class Grid {
  */
 export function planGrid(bounds, resolution, marginWorld) {
 	const size = bounds.size;
-	const longest = Math.max(size[0], size[1], size[2], 1e-6);
+	/*
+	 * The floor guards a model with no extent at all, and NOTHING ELSE. It used
+	 * to be an absolute 1e-6, which on a model 2e-12 across became the longest
+	 * axis outright: the grid then spanned 1e-6 while the model occupied a
+	 * millionth of a single voxel, so no cell ever straddled the surface and the
+	 * solve returned an empty mesh — reported to the user as "the shrink
+	 * produced nothing", which points at Grid detail and sends anyone
+	 * investigating in the wrong direction entirely.
+	 */
+	const longest = Math.max(size[0], size[1], size[2]) || Number.MIN_VALUE;
 	const spacing = longest / resolution;
 
 	// Uniform spacing on every axis, not `resolution` samples per axis. A
