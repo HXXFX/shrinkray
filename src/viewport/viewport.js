@@ -362,17 +362,28 @@ export class Viewport {
 			this.model.traverse((child) => {
 				if (!child.isMesh) return;
 				for (const material of [child.material].flat()) {
-					// opacity < 1 is a whole-surface fade with no alpha channel to
-					// test against; a cutout cannot express it, so leave it alone
-					// and accept that it stays invisible through the wrap.
-					if (!material || !material.transparent || material.opacity < 1) continue;
+					if (!material || !material.transparent) continue;
 					if (this._forcedOpaqueMaterials.has(material)) continue;
 					this._forcedOpaqueMaterials.set(material, {
 						transparent: material.transparent,
 						alphaTest: material.alphaTest,
 					});
 					material.transparent = false;
-					material.alphaTest = MODEL_CUTOUT_ALPHA;
+					/*
+					 * THE CUTOFF DEPENDS ON `opacity`, and getting this wrong makes
+					 * the model vanish rather than merely look different.
+					 *
+					 * alphaTest discards a fragment when its FINAL alpha — the map's
+					 * alpha multiplied by `opacity` — falls below the cutoff. On a
+					 * surface faded to 0.45, a 0.5 cutoff is below every fragment it
+					 * has, so the whole mesh is discarded: exactly the disappearance
+					 * this method exists to prevent, reintroduced by the cure.
+					 *
+					 * A uniform fade cannot be expressed as a cutout at all, so it is
+					 * shown solid instead. Losing the fade is a smaller lie than
+					 * losing the model, and it lasts only while the wrap is on screen.
+					 */
+					material.alphaTest = material.opacity < 1 ? 0 : MODEL_CUTOUT_ALPHA;
 					material.needsUpdate = true;
 				}
 			});
